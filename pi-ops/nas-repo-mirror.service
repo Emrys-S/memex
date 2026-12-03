@@ -1,0 +1,10 @@
+[Unit]
+Description=Mirror NAS restic repo to Pi drive
+After=network-online.target mnt-pidrive.mount
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=emrys
+ExecStart=/usr/local/bin/nas-repo-mirror.sh
+Nice=10

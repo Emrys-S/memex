@@ -1,0 +1,9 @@
+# User unit (~/.config/systemd/user/): needs no sudo; linger keeps it running.
+[Unit]
+Description=Watchdog checks for the NAS
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/bin/nas-watchdog.py
+TimeoutStartSec=240

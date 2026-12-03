@@ -1,0 +1,10 @@
+#!/bin/bash
+# pi-notify "message" -- send a Telegram message via the shared bot/chat.
+# Never prints the token; exits non-zero if Telegram does not return HTTP 200.
+set -euo pipefail
+source "$HOME/.config/pi-alerts/telegram.env"
+[ $# -gt 0 ] || { echo "usage: pi-notify <message>" >&2; exit 2; }
+code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -K - \
+    --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+    --data-urlencode "text=$*" <<< "url = \"https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage\"")
+[ "$code" = "200" ] || { echo "telegram returned HTTP $code" >&2; exit 1; }
