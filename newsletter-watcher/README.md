@@ -32,3 +32,17 @@ newsletter and a Gmail-style forward from a fictional publisher. Both became not
 
 **Tests**: `python3 -m unittest test_newsletter_registry` (14 tests, fictional publishers).
 Backups on the NAS: `newsletter_to_obsidian.py.bak-20261016-pre-registry`, `Dockerfile.bak-...`, `docker-compose.yml.bak-...`.
+
+## Confirmation relay (2026-11-26)
+
+`confirmation.py` runs before the newsletter route. A short mail that looks like a subscription / sign-in / forwarding
+confirmation and carries a code or link is sent to Telegram (link previews off) and saved under `data/confirmations/`
+(mode 600). No link in it is requested and no note is written. Confirm-style links are also excluded from article
+fetching in all other mail. Needs `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Tests: `python3 -m unittest
+test_confirmation`. Samples are modelled on the services' wording, so check the first real ones. Rollback: the
+`*.bak-20261126-pre-confirm` files on the NAS. `docker-compose build` may end in BuildKit `DeadlineExceeded` after the
+image is already tagged; verify the image contents, then run `sops-deploy.sh` without `--build`.
+
+## Link-fetch guard (2026-12-02)
+
+The inbound address is public, so a link in a message can point at an internal address. `safe_fetch.py` is used for every article fetch: http(s) only; every address the host resolves to must be public (private, loopback, link-local, reserved, multicast, unspecified and the tailnet range 100.64.0.0/10 are refused, so sibling containers and the NAS itself are unreachable); redirects are followed by hand and each hop is re-checked; the body is capped at 5 MB. Tests: `python -m unittest test_safe_fetch` (needs `requests`). Known limit: the name is resolved once by the guard and again by `requests`, so DNS rebinding is not closed (needs connection pinning).

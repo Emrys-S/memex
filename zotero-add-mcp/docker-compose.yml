@@ -1,0 +1,26 @@
+version: "3.8"
+
+# Add-only Zotero writer for Goose and LibreChat. Deployed at /volume1/docker/zotero-add-mcp/ with the
+# keys in .env.enc (SOPS+age); deploy with: sops-deploy.sh /volume1/docker/zotero-add-mcp
+# Published on localhost only: Goose (on the NAS host) uses 127.0.0.1:8422/mcp, LibreChat reaches
+# http://zotero-add-mcp:8422/sse over the shared docker network, same as second-brain-mcp.
+
+networks:
+  default:
+    name: zotero-search_default
+    external: true
+
+services:
+  zotero-add-mcp:
+    build: /volume1/docker/zotero-add-mcp
+    container_name: zotero-add-mcp
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ZOTERO_API_KEY: ${ZOTERO_API_KEY}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN}
+      MCP_PORT: "8422"
+    ports:
+      - "127.0.0.1:8422:8422"
+    volumes:
+      - /volume1/docker/zotero-add-mcp/data:/data

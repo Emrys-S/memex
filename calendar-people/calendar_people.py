@@ -57,6 +57,8 @@ IGNORE_PATTERNS = [x for x in os.environ.get("IGNORE_TITLE_PATTERNS", "").split(
 
 PEOPLE_REL = "Resources/People"
 DAILY_REL = "Daily"
+# From this date a daily note lists every meeting of the day, not only those naming someone (older notes are left alone).
+ALL_MEETINGS_FROM = os.environ.get("ALL_MEETINGS_FROM", "2026-11-30")
 QUEUE_REL = "Review/Calendar queue.md"
 IGNORE = "__ignore__"
 
@@ -197,6 +199,85 @@ def parse_ics(text: str) -> list:
     if skipped:
         log(f"{skipped} calendar entries skipped (no start/title or unparseable date)")
     return events
+
+
+def _nth_weekday(day: date, spec: str) -> bool:
+    """Is `day` the weekday named by an RRULE BYDAY item such as "TU", "2TU" or "-1FR" within its month?"""
+    m = re.fullmatch(r"([+-]?\d)?(MO|TU|WE|TH|FR|SA|SU)", spec.strip())
+    if not m or ("MO", "TU", "WE", "TH", "FR", "SA", "SU").index(m.group(2)) != day.weekday():
+        return False
+    if not m.group(1):
+        return True
+    n = int(m.group(1))
+    if n > 0:
+        return (day.day - 1) // 7 + 1 == n
+    next_month = (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return ((next_month - day).days - 1) // 7 + 1 == -n
+
+
+def recurring_on(text: str, day: date) -> list:
+    """Later occurrences of repeating series that fall on `day`. The feed lists most repeats one by one; this covers
+    those it gives only as a rule (DAILY / WEEKLY / MONTHLY with INTERVAL, BYDAY, BYMONTHDAY, UNTIL). The first
+    occurrence is already an ordinary event. Changed or deleted occurrences are skipped; COUNT rules are not guessed."""
+    text = re.sub(r"\n[ \t]", "", text.replace("\r\n", "\n").replace("\r", "\n"))
+    blocks = []
+    for block in text.split("BEGIN:VEVENT")[1:]:
+        props, excluded = {}, []
+        for line in block.split("END:VEVENT")[0].split("\n"):
+            m = re.match(r"^([A-Z][A-Z0-9-]*)((?:;[^:]*)?):(.*)$", line)
+            if m:
+                if m.group(1) == "EXDATE":
+                    excluded += re.findall(r"\d{8}", m.group(3))
+                props.setdefault(m.group(1), (m.group(2), m.group(3)))
+        blocks.append((props, excluded))
+    overridden = {(p.get("UID", ("", ""))[1], p["RECURRENCE-ID"][1][:8]) for p, _ in blocks if "RECURRENCE-ID" in p}
+    out = []
+    for props, excluded in blocks:
+        if "RRULE" not in props or "DTSTART" not in props or "SUMMARY" not in props:
+            continue
+        title = unescape(props["SUMMARY"][1])
+        if props.get("STATUS", ("", ""))[1].strip().upper() == "CANCELLED" or re.match(r"(?i)^cancell?ed:", title):
+            continue
+        rule = dict(x.split("=", 1) for x in props["RRULE"][1].strip().split(";") if "=" in x)
+        params, value = props["DTSTART"]
+        value = value.strip()
+        stamp = day.strftime("%Y%m%d")
+        uid = props.get("UID", ("", ""))[1].strip()
+        try:
+            first = datetime.strptime(value[:8], "%Y%m%d").date()
+            every = int(rule.get("INTERVAL", "1"))
+        except ValueError:
+            continue
+        if day <= first or "COUNT" in rule or stamp in excluded or (uid, stamp) in overridden:
+            continue
+        if rule.get("UNTIL") and stamp > rule["UNTIL"][:8]:
+            continue
+        days = [x for x in rule.get("BYDAY", "").split(",") if x]
+        freq = rule.get("FREQ")
+        if freq == "DAILY":
+            hit = (day - first).days % every == 0 and (not days or any(_nth_weekday(day, x) for x in days))
+        elif freq == "WEEKLY":
+            weeks = ((day - timedelta(days=day.weekday())) - (first - timedelta(days=first.weekday()))).days // 7
+            hit = weeks % every == 0 and (any(_nth_weekday(day, x) for x in days) if days else day.weekday() == first.weekday())
+        elif freq == "MONTHLY":
+            months = (day.year - first.year) * 12 + day.month - first.month
+            if days:
+                hit = any(_nth_weekday(day, x) for x in days)
+            else:
+                hit = day.day == int(rule.get("BYMONTHDAY", first.day))
+            hit = hit and months % every == 0
+        else:
+            hit = False
+        if not hit:
+            continue
+        try:
+            start, all_day = parse_dt(params, stamp + value[8:])
+        except ValueError:
+            continue
+        ev = Event(uid=uid, title=title, start=start, all_day=all_day)
+        ev.key = hashlib.sha1(f"{uid}|{start.isoformat()}".encode()).hexdigest()[:12]
+        out.append(ev)
+    return out
 
 
 # ── people index and matching ───────────────────────────────────────────────
@@ -431,13 +512,18 @@ def daily_block(events_info: list, day: date) -> str:
         todo = [f"❓ {t}" for t, _ in m.ambiguous if not isinstance(resolved.get(t), Person) and resolved.get(t) != IGNORE]
         todo += [f"➕ {n}" for n in m.new if resolved.get("new:" + n) not in (IGNORE,) and not isinstance(resolved.get("new:" + n), Person)]
         who += [resolved["new:" + n].link for n in m.new if isinstance(resolved.get("new:" + n), Person)]
-        if not (who or todo):
-            continue
         when = "" if ev.all_day else ev.start.strftime("%H:%M ")
+        if not (who or todo):
+            line = f"- {when}{ev.title}"
+            if day.isoformat() >= ALL_MEETINGS_FROM and line not in lines:
+                lines.append(line)
+            continue
         tail = ", ".join(who)
         if todo:
             tail += (" · " if tail else "") + ", ".join(todo) + " (see [[Review/Calendar queue]])"
         lines.append(f"- {when}{ev.title} — {tail}")
+    if day.isoformat() >= ALL_MEETINGS_FROM and not lines:
+        lines.append("_Nothing in the calendar._")
     return "<!--cal-start-->\n" + "\n".join(lines) + ("\n" if lines else "") + "<!--cal-end-->"
 
 
@@ -678,7 +764,15 @@ def cycle(dry: bool) -> None:
     by_day = {}
     for ev, m, r in infos:
         by_day.setdefault(ev.day, []).append((ev, m, r))
-    for d in {e.day for e in window} | set(by_day):
+    # full days also list meetings that name nobody, including occurrences the feed only gives as a repeat rule
+    full = [d for d in (lo + timedelta(days=i) for i in range((today - lo).days + 1)) if d.isoformat() >= ALL_MEETINGS_FROM]
+    listed = {ev.key for ev, _, _ in infos}
+    for d in full:
+        for ev in [e for e in window if e.day == d] + recurring_on(ics, d):
+            if ev.key not in listed:
+                listed.add(ev.key)
+                by_day.setdefault(d, []).append((ev, Match(people=match_event(ev.title, people).people), {}))
+    for d in {e.day for e in window} | set(by_day) | set(full):
         if d > today:
             continue
         if write_daily_block(d, daily_block(by_day.get(d, []), d), dry):

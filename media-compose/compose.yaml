@@ -1,0 +1,72 @@
+# Recreated 2026-11-09 from docker inspect snapshots (/volume1/docker/_migration-20261109/inspect) after Docker moved back to the HDD.
+# Project name: media. Network synobridge is external (user-created, 172.20.0.0/16).
+networks:
+  synobridge:
+    external: true
+x-lsio: &lsio
+  restart: always
+  networks: [synobridge]
+  environment: &lsio-env
+    PUID: "1027"
+    PGID: "100"
+    TZ: Europe/London
+services:
+  sonarr:
+    <<: *lsio
+    image: linuxserver/sonarr:latest
+    container_name: sonarr
+    volumes: ["/volume1/docker/sonarr:/config", "/volume1/data:/data"]
+    ports: ["8989:8989"]
+  radarr:
+    <<: *lsio
+    image: linuxserver/radarr:latest
+    container_name: radarr
+    volumes: ["/volume1/data:/data", "/volume1/docker/radarr:/config"]
+    ports: ["7878:7878"]
+  lidarr:
+    <<: *lsio
+    image: linuxserver/lidarr:latest
+    container_name: lidarr
+    volumes: ["/volume1/docker/lidarr:/config", "/volume1/data:/data"]
+    ports: ["8686:8686"]
+  prowlarr:
+    <<: *lsio
+    image: linuxserver/prowlarr:latest
+    container_name: prowlarr
+    volumes: ["/volume1/docker/prowlarr:/config"]
+    ports: ["9696:9696"]
+  overseerr:
+    <<: *lsio
+    image: linuxserver/overseerr:latest
+    container_name: overseerr
+    volumes: ["/volume1/docker/overseer:/config"]
+    ports: ["5055:5055"]
+  plex:
+    image: linuxserver/plex:latest
+    container_name: plex
+    restart: always
+    network_mode: host
+    environment: {PUID: "1027", PGID: "100", TZ: Europe/London, VERSION: latest, LANG: en_US.UTF-8}
+    volumes: ["/volume1/docker/plex:/config", "/volume1/data/media:/data/media"]
+    devices: ["/dev/dri:/dev/dri"]
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    restart: always
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock", "/volume1/docker/portainer:/data"]
+    ports: ["8000:8000", "9000:9000", "9443:9443"]
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    restart: unless-stopped
+    networks: [synobridge]
+    mem_limit: 805306368
+    environment: {LOG_LEVEL: info, TZ: Europe/Zurich}
+  watchtower:
+    image: containrrr/watchtower
+    container_name: watchtower
+    restart: unless-stopped
+    depends_on: [sonarr, radarr, lidarr, prowlarr, overseerr, plex, portainer]
+    command: [qbittorrent, sabnzbd, plex, sonarr, radarr, lidarr, prowlarr, portainer, overseerr, spotweb]
+    environment: {TZ: Europe/London, WATCHTOWER_CLEANUP: "true", WATCHTOWER_SCHEDULE: "0 0 4 * * *"}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]

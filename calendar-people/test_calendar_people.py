@@ -4,7 +4,7 @@ from pathlib import Path
 
 T = Path(tempfile.mkdtemp(prefix="cptest_"))
 V, D = T / "vault", T / "data"
-os.environ.update(VAULT=str(V), DATA=str(D), HOME_TZ="America/New_York", SELF_NAMES="Emrys", BACKFILL_DAYS="7")
+os.environ.update(VAULT=str(V), DATA=str(D), HOME_TZ="America/New_York", SELF_NAMES="Emrys", BACKFILL_DAYS="7", ALL_MEETINGS_FROM="9999-01-01")
 spec = importlib.util.spec_from_file_location("cp", str(Path(__file__).parent / "calendar_people.py"))
 cp = importlib.util.module_from_spec(spec); sys.modules[spec.name] = cp; spec.loader.exec_module(cp)
 
@@ -228,6 +228,29 @@ before_q = (V / cp.QUEUE_REL).read_text()
 cp.cycle(dry=False)
 check("ignore pattern hook still skips matching events", "PTA" not in (V / cp.QUEUE_REL).read_text())
 cp.IGNORE_PATTERNS = []
+
+# ---- 8. a daily note lists every meeting, including repeats given only as a rule -----------------
+from datetime import date
+cp.ALL_MEETINGS_FROM = "2000-01-01"
+today = datetime.now(cp.home_tz()).date()
+d0 = today - timedelta(days=28)
+rule = ("BEGIN:VEVENT\nUID:series\nSUMMARY:Monthly review\nDTSTART:%sT150000\nRRULE:FREQ=WEEKLY;INTERVAL=4\nEND:VEVENT\n" % d0.strftime("%Y%m%d"))
+plain_ev = "BEGIN:VEVENT\nUID:solo\nSUMMARY:Dentist\nDTSTART:%sT080000\nEND:VEVENT\n" % today.strftime("%Y%m%d")
+gone = "BEGIN:VEVENT\nUID:c\nSUMMARY:Scrapped\nSTATUS:CANCELLED\nDTSTART:%sT100000\nEND:VEVENT\n" % today.strftime("%Y%m%d")
+feed = "BEGIN:VCALENDAR\n" + rule + plain_ev + gone + "END:VCALENDAR\n"
+check("repeat rule gives today's occurrence", [e.title for e in cp.recurring_on(feed, today)] == ["Monthly review"])
+check("no occurrence on an off week", cp.recurring_on(feed, today - timedelta(days=7)) == [])
+moved = feed.replace("END:VCALENDAR", "BEGIN:VEVENT\nUID:series\nSUMMARY:Monthly review\nRECURRENCE-ID:%sT150000\nDTSTART:%sT160000\nEND:VEVENT\nEND:VCALENDAR" % (today.strftime("%Y%m%d"), (today + timedelta(days=1)).strftime("%Y%m%d")))
+check("a moved occurrence is not listed twice", cp.recurring_on(moved, today) == [])
+check("2nd Tuesday and last Friday rules", cp._nth_weekday(date(2026, 12, 8), "2TU") and cp._nth_weekday(date(2026, 12, 25), "-1FR") and not cp._nth_weekday(date(2026, 12, 18), "-1FR"))
+daily = w("Daily/%s.md" % today.isoformat(), "# today\n\n## 📅 Meetings (calendar)\n<!--cal-start-->\n<!--cal-end-->\n\n## 📝 Running Notes\n")
+ICS.write_text(feed); cp.cycle(dry=False)
+text = daily.read_text()
+check("meetings naming nobody are listed in time order", "- 08:00 Dentist\n- 15:00 Monthly review\n" in text)
+check("cancelled meetings are left out", "Scrapped" not in text)
+check("block stays where the template put it", text.index("cal-start") < text.index("Running Notes"))
+ICS.write_text("BEGIN:VCALENDAR\nEND:VCALENDAR\n"); cp.cycle(dry=False)
+check("an empty day says so", "_Nothing in the calendar._" in daily.read_text())
 
 shutil.rmtree(T, ignore_errors=True)
 print("\nALL PASSED" if ok else "\nSOME FAILED"); sys.exit(0 if ok else 1)

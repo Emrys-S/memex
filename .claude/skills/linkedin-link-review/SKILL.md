@@ -13,6 +13,19 @@ to post" flow. It only re-attempts fetching URLs already stored in each note's `
 field (news articles, job postings, papers — ordinary third-party web content). Because of that,
 this is safe to run unattended and on a schedule, unlike the `linkedin-capture` skill itself.
 
+## Second scope: email-captured links (added 2026-11-03)
+
+Notes made by the NAS `email-capture` service (mail to `read@` / `inbox@`) live in
+`/Users/emrys/Obsidian Vault/Resources/Email/Reading List/`. Same rules: only re-fetch the URL in the
+note's `link:` field, never anything on linkedin.com. These notes differ from the LinkedIn ones:
+- The failure marker is a line starting `*Fetch incomplete:` (with the reason) instead of a phrase in
+  `## Archived content`. Skip notes without it.
+- On success, replace that marker line with a `## Summary` section (detailed, multi-paragraph, own
+  words) and, if a better title is now known, update `title:` and the `# [title](url)` heading. The
+  filename is left alone (Obsidian links to it by name).
+- If the page resolves to a different URL, update `link:` as in step 2c below.
+Report these separately from the LinkedIn ones.
+
 ## Procedure
 
 1. Find candidate notes: search `Resources/LinkedIn Posts/Reading List/*.md` for files whose

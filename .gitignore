@@ -36,3 +36,16 @@ __pycache__/
 *.pyc
 venv/
 .DS_Store
+
+# Copies of vault notes made by maintenance scripts, and anything built from note content -- never public
+memex-lint/backup-type/
+related-links/backup/
+related-links/proposals-*.md
+backup/obsidian-todo/
+zotero-add-mcp/batch-*.json
+
+# Safety copies
+*.bak
+*.bak-*
+*.bak_*
+*.orig

@@ -7,6 +7,9 @@
 #   drops 3 C below the warn level.  Every run appends one line to /var/log/nas-temp.log (a trend record for the cupboard).
 #   USB disk (the old SSD, when attached): also watches its End-to-End, Command_Timeout and CRC counters and alerts on any
 #   increase (state in $STATE.ssd), plus temperature (warn 60 / crit 70 C). Checked last, with a 20 s timeout.
+#   Containers (added 2026-11-25): alerts when an always / unless-stopped container is stopped, restarting or missing on
+#   two runs in a row, or Docker stops answering. Skip a container: add its name to /volume1/docker/secrets/nas-containers-ignore.
+#   Checksum errors (added 2026-11-26): alerts when btrfs corruption_errs on /volume1 rises (state in $STATE.corrupt).
 #   TEST_ALERT=1 sends a one-off test message.   DRY=1 prints readings and sends nothing.
 set -u
 exec 9>/var/run/nas-temp-monitor.lock; flock -n 9 || exit 0   # one run at a time (a hung USB disk must not pile up runs)
@@ -21,7 +24,7 @@ BOT=$(cat /volume1/docker/secrets/goose-telegram-bot-token.txt 2>/dev/null)
 send() {   # $1 = text
   [ "${DRY:-}" = 1 ] && { echo "WOULD SEND: $1"; return; }
   [ -n "$BOT" ] || { echo "$(date '+%F %T') no bot token" >> "$LOG"; return; }
-  curl -s -m 20 -X POST "https://api.telegram.org/bot${BOT}/sendMessage" -d chat_id="$CHAT" --data-urlencode text="$1" >/dev/null
+  curl -s -m 20 -X POST "https://api.telegram.org/bot${BOT}/sendMessage" -d chat_id="$CHAT" --data-urlencode text="$1" | grep -q '"ok":true'
 }
 
 declare -A T
@@ -70,6 +73,88 @@ for s in CPU sda sdb; do
   fi
   grep -v "^$s " "$STATE" > "$STATE.tmp"; echo "$s $lvl $last" >> "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
 done
+
+# ---- checksum errors on Volume 1 ----
+# btrfs keeps a lifetime count that never resets by itself (it read 1073 on 2026-11-25, all from older events), so alert
+# only when it rises above the last value reported. A failed send keeps the old value, so the next run tries again.
+check_corruption() {
+  local BTRFS=${BTRFS_BIN:-/usr/sbin/btrfs} CF="$STATE.corrupt" old cur
+  cur=$(timeout 60 "$BTRFS" device stats "${BTRFS_VOL:-/volume1}" 2>/dev/null | awk '/corruption_errs/ {s+=$2; f=1} END {if (f) print s}')
+  [ -n "$cur" ] || { echo "$(date '+%F %T') could not read btrfs device stats" >> "${CTR_LOG:-$LOG}"; return 0; }
+  old=$(cat "$CF" 2>/dev/null); old=${old:-${CORR_BASE:-1073}}
+  if [ "$cur" -gt "$old" ]; then
+    echo "$(date '+%F %T') corruption_errs $old -> $cur" >> "${CTR_LOG:-$LOG}"
+    send "NAS Volume 1: checksum (corruption) errors rose from $old to $cur (+$((cur - old))). Some data read back wrong; it may or may not have been repaired from the second disk. Check /var/log/kern.log and /var/log/syno_md_correction.log soon, while they still name the place." || return 0
+  fi
+  echo "$cur" > "$CF"   # also follows the count down if it is ever reset
+}
+check_corruption
+
+# ---- containers that should be running but are not ----
+# Watches every container whose restart policy is always / unless-stopped (one-off "docker run --rm" jobs are ignored).
+# A problem must show on 2 runs in a row (so updates and restarts stay quiet), is reported once, then daily, with a note
+# on recovery. Names listed one per line in the ignore file are never reported (for containers stopped on purpose).
+check_containers() {
+  local DOCKER=${DOCKER_BIN:-/usr/local/bin/docker} CS="$STATE.ctr" IGN=${IGNORE_FILE:-/volume1/docker/secrets/nas-containers-ignore}
+  local need=${CTR_CHECKS:-2} every=${CTR_REPEAT_SECS:-86400} list rc n p s b l pol names down="" marked="" back=""
+  local -A POL=() SEEN=() BAD=() LASTA=() CUR=()
+  [ "$(cut -d. -f1 /proc/uptime)" -ge "${BOOT_GRACE:-900}" ] || return 0   # give containers time to start after a boot
+  touch "$CS"
+  # state, one line per name: name restart-policy healthy-runs bad-runs last-alert
+  while read -r n p s b l; do [ -n "$n" ] && { POL[$n]=$p; SEEN[$n]=$s; BAD[$n]=$b; LASTA[$n]=$l; }; done < "$CS"
+
+  # "docker ps" stays fast when the disk is busy; "docker inspect" can take minutes, so it is asked once per new name.
+  list=$(timeout 60 "$DOCKER" ps -a --format '{{.Names}} {{.State}}' 2>/dev/null); rc=$?
+
+  if [ "$rc" != 0 ]; then   # cannot ask Docker: report that, and leave the per-container state alone
+    b=$(( ${BAD[__docker__]:-0} + 1 )); l=${LASTA[__docker__]:-0}
+    if [ "$b" -ge "$need" ] && [ $((NOW - l)) -ge "$every" ]; then
+      send "NAS containers: Docker has not answered for $b checks in a row. Containers may be down." && l=$NOW
+    fi
+    { grep -v "^__docker__ " "$CS"; echo "__docker__ - 0 $b $l"; } > "$CS.tmp"; mv "$CS.tmp" "$CS"
+    echo "$(date '+%F %T') docker unreachable ($b)" >> "${CTR_LOG:-$LOG}"
+    return 0
+  fi
+  [ "${LASTA[__docker__]:-0}" -gt 0 ] && send "NAS containers: Docker is answering again."
+
+  while read -r n s; do [ -n "$n" ] && CUR[$n]=$s; done <<< "$list"
+  names=$( { for n in "${!CUR[@]}"; do echo "$n"; done; awk '$1!="__docker__"{print $1}' "$CS"; } | sort -u )
+
+  : > "$CS.tmp"
+  for n in $names; do
+    [ -f "$IGN" ] && grep -qxF "$n" "$IGN" && continue
+    pol=${POL[$n]:-?}
+    if [ "$pol" = "?" ] && [ -n "${CUR[$n]:-}" ]; then
+      pol=$(timeout 60 "$DOCKER" inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$n" 2>/dev/null) || pol="?"
+      pol=${pol:-no}
+    fi
+    s=${CUR[$n]:-missing}; b=${BAD[$n]:-0}; l=${LASTA[$n]:-0}
+    case "$pol" in
+      always|unless-stopped) ;;
+      "?") [ -n "${CUR[$n]:-}" ] && echo "$n ? 0 0 0" >> "$CS.tmp"; continue ;;   # ask again next run
+      *) [ -n "${CUR[$n]:-}" ] && echo "$n $pol 0 0 0" >> "$CS.tmp"; continue ;;  # one-off job: not watched
+    esac
+    if [ "$s" = running ]; then
+      [ "$l" -gt 0 ] && back="$back $n"
+      SEEN[$n]=$(( ${SEEN[$n]:-0} < 2 ? ${SEEN[$n]:-0} + 1 : 2 )); b=0; l=0
+    else
+      [ "$s" = missing ] && [ "${SEEN[$n]:-0}" -lt 2 ] && continue   # short-lived name (e.g. during an update): forget it
+      b=$((b + 1))
+      if [ "$b" -ge "$need" ] && [ $((NOW - l)) -ge "$every" ]; then down="$down"$'\n'"- $n ($s)"; marked="$marked $n"; fi
+    fi
+    echo "$n $pol ${SEEN[$n]:-0} $b $l" >> "$CS.tmp"
+  done
+  mv "$CS.tmp" "$CS"
+
+  if [ -n "$down" ]; then
+    if send "NAS containers not running:$down"$'\n'"(Stopped on purpose? Add the name to $IGN.)"; then
+      for n in $marked; do awk -v n="$n" -v t="$NOW" '$1==n{$5=t} {print}' "$CS" > "$CS.tmp"; mv "$CS.tmp" "$CS"; done
+    fi
+  fi
+  [ -n "$back" ] && send "NAS containers running again:$back"
+  return 0
+}
+check_containers
 
 # ---- USB disk (SSD) counters and temperature ----
 SS="$STATE.ssd"; touch "$SS"; found=0

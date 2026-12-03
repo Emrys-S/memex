@@ -1,0 +1,260 @@
+{
+  "version": 1,
+  "doc": "Machine-readable note-type schema for the memex vault. Read by memex_lint.py. Types listed under 'types' are MANAGED: their frontmatter is checked. Everything else (Projects, Personal, Apple notes, Meeting Notes, free Inbox) is free-form and not checked. Human-readable summary: docs/memex-note-schema.md.",
+  "common": {
+    "date_format": "YYYY-MM-DD",
+    "status_values": [
+      "inbox",
+      "reviewed",
+      "reference",
+      "archived"
+    ],
+    "source_values": [
+      "linkedin",
+      "bluesky",
+      "boox",
+      "email",
+      "newsletter",
+      "ingest-digest",
+      "zotero",
+      "watchlist"
+    ]
+  },
+  "types": {
+    "person": {
+      "folders": [
+        "Resources/People"
+      ],
+      "required": [
+        "title",
+        "type",
+        "tags"
+      ],
+      "optional": [
+        "aliases"
+      ],
+      "checks": [
+        "title_matches_filename"
+      ]
+    },
+    "link-post": {
+      "folders": [
+        "Resources/LinkedIn Posts/Reading List",
+        "Resources/Bluesky/Reading List",
+        "Resources/Email/Reading List"
+      ],
+      "required": [
+        "title",
+        "source",
+        "type",
+        "author",
+        "link",
+        "date",
+        "actions",
+        "tags",
+        "status"
+      ],
+      "optional": [
+        "related",
+        "post_url",
+        "date_precision",
+        "likes",
+        "related_zotero"
+      ],
+      "enums": {
+        "source": [
+          "linkedin",
+          "bluesky",
+          "email"
+        ],
+        "actions": [
+          "reacted",
+          "reshared",
+          "saved",
+          "liked",
+          "reposted",
+          "posted",
+          "bookmarked",
+          "emailed",
+          "forwarded",
+          "commented"
+        ],
+        "date_precision": [
+          "exact",
+          "approx"
+        ]
+      },
+      "date_fields": [
+        "date"
+      ],
+      "list_fields": [
+        "actions",
+        "tags"
+      ],
+      "checks": [
+        "link_not_bare_domain",
+        "has_archived_or_summary"
+      ],
+      "author_note_sources": [
+        "linkedin"
+      ]
+    },
+    "activity-log": {
+      "folders": [
+        "Resources/LinkedIn Posts/Activity",
+        "Resources/Bluesky/Activity",
+        "Resources/Email/Activity"
+      ],
+      "required": [
+        "source",
+        "type",
+        "week"
+      ],
+      "enums": {
+        "source": [
+          "linkedin",
+          "bluesky",
+          "email"
+        ]
+      },
+      "checks": [
+        "week_matches_filename",
+        "unique_headings"
+      ]
+    },
+    "digest": {
+      "folders": [
+        "Resources/Ingest Digest"
+      ],
+      "required": [
+        "source",
+        "type",
+        "date"
+      ],
+      "enums": {
+        "source": [
+          "ingest-digest",
+          "linkedin"
+        ]
+      },
+      "date_fields": [
+        "date"
+      ]
+    },
+    "boox-note": {
+      "folders": [
+        "Inbox/Boox notes"
+      ],
+      "recursive": true,
+      "required": [
+        "title",
+        "source",
+        "type",
+        "date",
+        "tags",
+        "status"
+      ],
+      "optional": [
+        "time",
+        "related"
+      ],
+      "enums": {
+        "source": [
+          "boox"
+        ]
+      },
+      "date_fields": [
+        "date"
+      ],
+      "list_fields": [
+        "tags"
+      ],
+      "legacy_missing_type": true
+    },
+    "newsletter": {
+      "folders": [
+        "Resources/Newsletters"
+      ],
+      "required": [
+        "title",
+        "source",
+        "type",
+        "sender",
+        "date",
+        "tags",
+        "status"
+      ],
+      "optional": [
+        "publication",
+        "forwarded_by",
+        "link",
+        "related"
+      ],
+      "enums": {
+        "source": [
+          "newsletter",
+          "email"
+        ]
+      },
+      "date_fields": [
+        "date"
+      ],
+      "list_fields": [
+        "tags"
+      ],
+      "legacy_missing_type": true
+    },
+    "daily": {
+      "folders": [
+        "Daily"
+      ],
+      "required": [
+        "type",
+        "date"
+      ],
+      "date_fields": [
+        "date"
+      ]
+    },
+    "reference": {
+      "folders": [
+        "Resources/Digital Acquis"
+      ],
+      "required": [
+        "title",
+        "type",
+        "link",
+        "date"
+      ],
+      "optional": [
+        "source",
+        "site",
+        "tags",
+        "related",
+        "status"
+      ],
+      "date_fields": [
+        "date"
+      ]
+    }
+  },
+  "meta_types": {
+    "doc": "Hand-made or tool-made notes with their own shape. Allowed anywhere; only 'type' is checked against this list so typos are caught.",
+    "values": [
+      "dashboard",
+      "draft",
+      "draft-original",
+      "review-queue",
+      "watchlist",
+      "watchlist-status",
+      "watchlist-review",
+      "newsletter-registry",
+      "voice-profile",
+      "wiki-index",
+      "person",
+      "digest",
+      "review-log",
+      "lint-report"
+    ]
+  }
+}
