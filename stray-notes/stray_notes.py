@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stray_notes.py -- find loose notes in the vault root / Inbox and propose where they belong (v1 2026-11-11, v2 2026-12-10: folder routes).
+"""stray_notes.py -- find loose notes in the vault root / Inbox and propose where they belong (v1 2026-11-11, v2 2026-12-10: folder routes and project names).
 
 Why: when Emrys opens Obsidian in a hurry he starts a fresh note (a person's name, Untitled) instead of finding the
 persistent note. This scans the vault root and Inbox for such notes and writes proposals to Review/Stray notes.md, one
@@ -12,6 +12,9 @@ tick-box line each. Nothing is changed until a line is ticked; then --apply-tick
   move     (v2) any other loose note whose title matches a rule in ROUTES -> moved to the folder after the arrow (editable
            before ticking). Meeting-type notes get the `YYYY-MM-DD Title` name of Resources/Meeting Notes. A note is never
            renamed if another note links to it by its old name: it is moved under its old name and the output says so.
+
+If no rule matches, a title word that names an existing folder under Projects/ (MSC, UNU, ITU, ...) proposes that
+folder (v2.1). Generic folder names (GENERIC_PROJECT_DIRS) never match, and a name shared by two folders is skipped.
 
 Notes that look like credentials or ID details (SENSITIVE_RE) are never proposed for a move: they are listed in their own
 section so they can go to the password manager and be deleted by hand.
@@ -54,6 +57,10 @@ ROUTES = [
     (r"(\b(meeting|mission|dpr|embassy|consulate|delegation|conference|roundtable|workshop)\b|^[A-Z][a-z]+(ians|eans)$)",
      "Resources/Meeting Notes", "meeting", "meeting note"),
 ]
+# Folder names under Projects/ that describe a kind of material, not a project: never used as a project match.
+GENERIC_PROJECT_DIRS = {"writing", "previous versions", "project ideas", "ideas", "tasks", "second brain", "assignments", "ai",
+                        "talks", "pillar", "templates", "archive", "drafts", "notes"}
+
 # Title always checked; body only for short notes, where a stray keyword is unlikely to be about policy rather than an ID.
 SENSITIVE_RE = re.compile(r"\b(passport|visa|maiden name|maidan name|security questions?|password|passcode|pin code|expiry date|"
                           r"issuing post|iban|sort code|account number|routing number)\b", re.I)
@@ -101,6 +108,36 @@ def route(title):
     return None
 
 
+def project_index(vault):
+    """{folder name: [vault-relative folder, ...]} for every folder under Projects/ except generic ones."""
+    out = {}
+    base = os.path.join(vault, "Projects")
+    for root, dirs, _files in os.walk(base):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for d in dirs:
+            if d.lower() not in GENERIC_PROJECT_DIRS:
+                out.setdefault(nfc(d), []).append(os.path.relpath(os.path.join(root, d), vault))
+    return out
+
+
+def project_match(title, pidx):
+    """Folder whose name appears in the title as whole words -> (folder, name), else None. All-caps names (MSC, ITU)
+    match case-sensitively so 'Situation' never hits ITU; the longest matching name wins; a name that is not unique,
+    or a tie between different names, gives no match."""
+    hits = []
+    for name, folders in pidx.items():
+        pat = r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(name)
+        if re.search(pat, title, 0 if name.isupper() else re.I):
+            hits.append((len(name), name, folders))
+    if not hits:
+        return None
+    hits.sort(reverse=True)
+    if len(hits) > 1 and hits[1][0] == hits[0][0]:
+        return None
+    _, name, folders = hits[0]
+    return (folders[0], name) if len(folders) == 1 else None
+
+
 def sensitive(title, body, size):
     return bool(SENSITIVE_RE.search(title) or (size <= SENSITIVE_BODY_MAX and SENSITIVE_RE.search(body)))
 
@@ -135,6 +172,7 @@ def scan(vault, min_age_hours=6, now=None, first_seen=None):
     """Return a list of proposal dicts {action, file, rel, target, note, size, date}."""
     now = now or time.time()
     idx, first = people_index(vault)
+    pidx = project_index(vault)
     out, other, secret = [], [], []
     originals = {}
     for scope in SCOPES:
@@ -167,6 +205,10 @@ def scan(vault, min_age_hours=6, now=None, first_seen=None):
         else:
             title = base_title(f)
             r = route(title)
+            if not r:
+                pm = project_match(title, pidx)
+                if pm:
+                    r = (pm[0], "move", "title names project folder %s" % pm[1])
             if sensitive(title, body, st.st_size):
                 prop.update(action="sensitive")
                 secret.append(prop)

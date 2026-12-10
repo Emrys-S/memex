@@ -114,6 +114,31 @@ class T(unittest.TestCase):
         self.assertTrue(sn.apply_one(self.v, "move", "Concept notes.md", "../escape").startswith("refused"))
         self.assertTrue(os.path.exists(os.path.join(self.v, "Concept notes.md")))
 
+    def projects(self, *folders):
+        for f in folders:
+            self.note(os.path.join("Projects", f, "x.md"))
+
+    def test_project_name_match(self):
+        self.projects("Assignments/MSC", "UNU", "ITU", "ARP/ARP 2026-7", "AI", "Writing/Previous versions",
+                      "Digital Governance Lab", "Assignments/DCI", "Old/DCI")
+        for t in ("MSC DPI Summary", "Digital Governance Lab budget", "UNU Team meeting", "AI Governance Platform",
+                  "Situation report", "Sharp thoughts", "DCI follow-up", "AI and society", "Intro"):
+            self.note(t + ".md")
+        by, other, _ = self.scan()
+        self.assertEqual(by["MSC DPI Summary"]["target"], "Projects/Assignments/MSC/MSC DPI Summary")
+        self.assertEqual(by["MSC DPI Summary"]["note"], "title names project folder MSC")
+        self.assertEqual(by["Digital Governance Lab budget"]["target"], "Projects/Digital Governance Lab/Digital Governance Lab budget")
+        self.assertRegex(by["UNU Team meeting"]["target"], r"^Resources/Meeting Notes/")   # ROUTES rule wins over project
+        self.assertEqual(by["AI Governance Platform"]["target"], "Projects/Project Ideas/AI Governance Platform")
+        # 'Situation' is not ITU, 'Sharp' is not ARP, DCI is two folders, AI is generic, Intro matches nothing
+        self.assertTrue({"Situation report", "Sharp thoughts", "DCI follow-up", "AI and society", "Intro"} <= other)
+
+    def test_project_ignored_for_sensitive(self):
+        self.projects("UNU")
+        self.note("UNU password.md", "x\n")
+        _, _, secret = self.scan()
+        self.assertEqual(secret, {"UNU password"})
+
     def test_merge_keeps_edited_move_line(self):
         self.note("Concept notes.md")
         new = sn.render_review(*sn.scan(self.v))
