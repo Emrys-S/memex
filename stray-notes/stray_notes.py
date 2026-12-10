@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stray_notes.py -- find loose notes in the vault root / Inbox and propose where they belong (v1, 2026-11-11).
+"""stray_notes.py -- find loose notes in the vault root / Inbox and propose where they belong (v1 2026-11-11, v2 2026-12-10: folder routes and project names).
 
 Why: when Emrys opens Obsidian in a hurry he starts a fresh note (a person's name, Untitled) instead of finding the
 persistent note. This scans the vault root and Inbox for such notes and writes proposals to Review/Stray notes.md, one
@@ -9,6 +9,15 @@ tick-box line each. Nothing is changed until a line is ticked; then --apply-tick
            The target is the wikilink after the arrow and can be edited before ticking. The original is moved to
            Archive/Stray notes/ (never deleted) and the appended block links to it.
   archive  an empty Untitled note or a Syncthing conflict copy -> moved to Archive/Stray notes/.
+  move     (v2) any other loose note whose title matches a rule in ROUTES -> moved to the folder after the arrow (editable
+           before ticking). Meeting-type notes get the `YYYY-MM-DD Title` name of Resources/Meeting Notes. A note is never
+           renamed if another note links to it by its old name: it is moved under its old name and the output says so.
+
+If no rule matches, a title word that names an existing folder under Projects/ (an acronym or project name) proposes that
+folder (v2.1). Generic folder names (GENERIC_PROJECT_DIRS) never match, and a name shared by two folders is skipped.
+
+Notes that look like credentials or ID details (SENSITIVE_RE) are never proposed for a move: they are listed in their own
+section so they can go to the password manager and be deleted by hand.
 
 Usage (stdlib only, Python 3.8+):
   python3 stray_notes.py --vault "/Users/emrys/Obsidian Vault" --scan [--dry-run]
@@ -30,7 +39,32 @@ SYSTEM_PREFIXES = ("To Do", "Dashboard", "Dates", "Core work apps")
 NONNAME = {w.lower() for w in """notes note summary meeting meetings concept concepts admin domestic climate governance platform video
 speaking backup linking post reflection europe msc dpi dashboard intro brussels conference marvin keyboard additional refs lines
 emrys visa service core work apps team pillar talking points ai digital hub safety summit un unu undp oecd eu draft plan ideas idea
-agenda questions q&a qa todo untitled test new untitled list review weekly daily monthly project projects programme program""".split()}
+agenda questions q&a qa todo untitled test new untitled list review weekly daily monthly project projects programme program
+dinner lunch breakfast party christmas thanksgiving birthday holiday trip shopping groceries finances lights buy get mission
+missions dpr pr embassy consulate delegation ministry""".split()}
+
+# v2: where non-person loose notes go. First match on the title wins; edit freely. kind "meeting" renames the note to
+# "YYYY-MM-DD Title" (the Resources/Meeting Notes convention); kind "move" keeps the name.
+ROUTES = [
+    (r"\b(dinner|lunch|thanksgiving|christmas|birthday|holiday|groceries|shopping|things to buy|to get|finances?|domestic|household|nanny)\b",
+     "Personal", "move", "personal / household"),
+    (r"\bdashboard\b", "Projects/Tasks", "move", "task view"),
+    (r"\b(keyboard|shortcuts|work apps)\b", "Projects/Second Brain", "move", "tools and setup"),
+    (r"\bpillar\b", "Projects/UNU/Pillar", "move", "UNU pillar material"),
+    (r"(\bspeaking notes|\btalking points|\bbackup notes|\bq&a\b|^lines on\b|\bvideo (notes|script)\b)", "Projects/UNU/Talks", "move", "talk / speaking notes"),
+    (r"\b(concept notes?|platform|ideas?)\b", "Projects/Project Ideas", "move", "project idea"),
+    (r"\b(refs|references|draft|brief|op-ed|blog|outline)\b", "Projects/Writing", "move", "writing material"),
+    (r"(\b(meeting|mission|dpr|embassy|consulate|delegation|conference|roundtable|workshop)\b|^[A-Z][a-z]+(ians|eans)$)",
+     "Resources/Meeting Notes", "meeting", "meeting note"),
+]
+# Folder names under Projects/ that describe a kind of material, not a project: never used as a project match.
+GENERIC_PROJECT_DIRS = {"writing", "previous versions", "project ideas", "ideas", "tasks", "second brain", "assignments", "ai",
+                        "talks", "pillar", "templates", "archive", "drafts", "notes"}
+
+# Title always checked; body only for short notes, where a stray keyword is unlikely to be about policy rather than an ID.
+SENSITIVE_RE = re.compile(r"\b(passport|visa|maiden name|maidan name|security questions?|password|passcode|pin code|expiry date|"
+                          r"issuing post|iban|sort code|account number|routing number)\b", re.I)
+SENSITIVE_BODY_MAX = 1000
 
 
 def nfc(s):
@@ -49,7 +83,7 @@ def base_title(filename):
     """'Uma Kalkar 1.md' -> 'Uma Kalkar'; conflict suffix removed."""
     t = filename[:-3] if filename.endswith(".md") else filename
     t = re.sub(r"\.sync-conflict-[0-9A-Z-]+$", "", t)
-    return re.sub(r"\s+\d+$", "", t).strip()
+    return re.sub(r"\s+\d{1,2}$", "", t).strip()   # 'Name 2' duplicates only; a year ('Supper 2025') is kept
 
 
 def person_like(title, size):
@@ -59,7 +93,53 @@ def person_like(title, size):
     for t in toks:
         if not re.fullmatch(r"[A-ZÀ-Ý][A-Za-zÀ-ÿ'’\-]+", t) or t.lower() in NONNAME:
             return False
+        if len(t) >= 2 and t.isupper():           # ABC, XYZ: an organisation, not a person
+            return False
+    if len(toks) == 1 and re.search(r"(ians|eans)$", toks[0]):   # 'Freedonians': a group
+        return False
     return True
+
+
+def route(title):
+    """First ROUTES rule matching the title -> (folder, kind, why), else None."""
+    for pat, folder, kind, why in ROUTES:
+        if re.search(pat, title, re.I):
+            return folder, kind, why
+    return None
+
+
+def project_index(vault):
+    """{folder name: [vault-relative folder, ...]} for every folder under Projects/ except generic ones."""
+    out = {}
+    base = os.path.join(vault, "Projects")
+    for root, dirs, _files in os.walk(base):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for d in dirs:
+            if d.lower() not in GENERIC_PROJECT_DIRS:
+                out.setdefault(nfc(d), []).append(os.path.relpath(os.path.join(root, d), vault))
+    return out
+
+
+def project_match(title, pidx):
+    """Folder whose name appears in the title as whole words -> (folder, name), else None. All-caps names (TUA)
+    match case-sensitively so 'Situation' never hits TUA; the longest matching name wins; a name that is not unique,
+    or a tie between different names, gives no match."""
+    hits = []
+    for name, folders in pidx.items():
+        pat = r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(name)
+        if re.search(pat, title, 0 if name.isupper() else re.I):
+            hits.append((len(name), name, folders))
+    if not hits:
+        return None
+    hits.sort(reverse=True)
+    if len(hits) > 1 and hits[1][0] == hits[0][0]:
+        return None
+    _, name, folders = hits[0]
+    return (folders[0], name) if len(folders) == 1 else None
+
+
+def sensitive(title, body, size):
+    return bool(SENSITIVE_RE.search(title) or (size <= SENSITIVE_BODY_MAX and SENSITIVE_RE.search(body)))
 
 
 def people_index(vault):
@@ -92,7 +172,8 @@ def scan(vault, min_age_hours=6, now=None, first_seen=None):
     """Return a list of proposal dicts {action, file, rel, target, note, size, date}."""
     now = now or time.time()
     idx, first = people_index(vault)
-    out, other = [], []
+    pidx = project_index(vault)
+    out, other, secret = [], [], []
     originals = {}
     for scope in SCOPES:
         d = os.path.join(vault, scope)
@@ -123,7 +204,22 @@ def scan(vault, min_age_hours=6, now=None, first_seen=None):
             out.append(prop)
         else:
             title = base_title(f)
-            if person_like(title, st.st_size):
+            r = route(title)
+            if not r:
+                pm = project_match(title, pidx)
+                if pm:
+                    r = (pm[0], "move", "title names project folder %s" % pm[1])
+            if sensitive(title, body, st.st_size):
+                prop.update(action="sensitive")
+                secret.append(prop)
+            elif r:
+                folder, kind, why = r
+                name = f[:-3]
+                if kind == "meeting" and not re.match(r"\d{4}-\d{2}-\d{2} ", name):
+                    name = "%s %s" % (prop["date"], name)
+                prop.update(action="move", target="%s/%s" % (folder, name), note=why)
+                out.append(prop)
+            elif person_like(title, st.st_size):
                 if norm(title) in idx:
                     target, why = idx[norm(title)], "existing person note"
                 else:
@@ -138,29 +234,38 @@ def scan(vault, min_age_hours=6, now=None, first_seen=None):
                 out.append(prop)
             else:
                 other.append(prop)
-    return out, other
+    return out, other, secret
 
 
-def render_review(props, other):
+def render_review(props, other, secret=()):
     lines = ["---", "type: review-queue", "tags:", "  - stray-notes", "---", "", "# Stray notes to file", "",
              "Loose notes in the vault root or Inbox and where I think they belong. Tick a line to act on it; for **append** lines you can "
              "edit the wikilink after the arrow to point at a different person note before ticking. Run `python3 stray-notes/stray_notes.py "
              "--vault \"/Users/emrys/Obsidian Vault\" --apply-ticked` afterwards. Originals are moved to `Archive/Stray notes/`, never deleted.", ""]
-    for action, title in (("append", "File into a person note"), ("archive", "Archive (empty or duplicate)")):
+    for action, title in (("append", "File into a person note"), ("move", "Move to a folder"), ("archive", "Archive (empty or duplicate)")):
         rows = [p for p in props if p["action"] == action]
         if not rows:
             continue
         lines += ["## %s" % title, ""]
         for p in sorted(rows, key=lambda p: p["date"], reverse=True):
             name = p["file"][:-3]
-            if action == "append":
+            if action == "move":
+                lines.append("- [ ] **move** [[%s]] → `%s` (%s, %s, %d bytes) <!--stray|move|%s-->" % (name, p["target"], p["note"], p["date"], p["size"], p["rel"]))
+            elif action == "append":
                 lines.append("- [ ] **append** [[%s]] → [[Resources/People/%s]] (%s, %s, %d bytes) <!--stray|append|%s-->" % (name, p["target"], p["note"], p["date"], p["size"], p["rel"]))
             else:
                 lines.append("- [ ] **archive** [[%s]] (%s, %s) <!--stray|archive|%s-->" % (name, p["note"], p["date"], p["rel"]))
         lines.append("")
+    if secret:
+        lines += ["## Move to your password manager", "",
+                  "These look like credentials or ID details. The script never moves them: copy what you need into your password "
+                  "manager, then delete the note by hand.", ""]
+        for p in sorted(secret, key=lambda p: p["date"], reverse=True):
+            lines.append("- [[%s]] (%s)" % (p["file"][:-3], p["date"]))
+        lines.append("")
     if other:
         lines += ["## Other loose notes (no proposal yet)", "",
-                  "These are not person-style notes, so I have no destination for them. Listed so you can see them; ticking does nothing.", ""]
+                  "No rule in ROUTES matched these, so I have no destination for them. Listed so you can see them; ticking does nothing.", ""]
         for p in sorted(other, key=lambda p: p["date"], reverse=True):
             lines.append("- [[%s]] (%s, %d bytes)" % (p["file"][:-3], p["date"], p["size"]))
         lines.append("")
@@ -170,7 +275,7 @@ def render_review(props, other):
 def merge_review(old_text, new_text):
     """Keep the user's version (an edited target, say) of any proposal line that is still proposed; everything else is
     taken from the fresh render."""
-    key = re.compile(r"<!--stray\|(?:append|archive)\|(.*?)-->")
+    key = re.compile(r"<!--stray\|(?:append|archive|move)\|(.*?)-->")
     old = {}
     for line in (old_text or "").split("\n"):
         m = key.search(line)
@@ -197,10 +302,53 @@ def unique_dest(dirpath, name):
 PERSON_TEMPLATE = '---\ntitle: "{name}"\ntype: person\ntags:\n  - person\n---\n\n# {name}\n\n## Profile\n\n## Notes\n'
 
 
+def inbound_links(vault, name, skip_rel=REVIEW_REL):
+    """Vault-relative paths of notes that link to [[name]] (bare, aliased or with a heading). Skips the review note, which
+    links to every stray, and Obsidian's own folders."""
+    pat = re.compile(r"\[\[%s(?:[|#\]])" % re.escape(name))
+    hits = []
+    for root, dirs, files in os.walk(vault):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if f.endswith(".md"):
+                p = os.path.join(root, f)
+                r = os.path.relpath(p, vault)
+                if r != skip_rel and pat.search(open(p, encoding="utf-8", errors="replace").read()):
+                    hits.append(r)
+    return hits
+
+
+def apply_move(vault, rel, target):
+    src = os.path.join(vault, rel)
+    target = target.strip().strip("/")
+    if target.endswith(".md"):
+        target = target[:-3]
+    dest = os.path.normpath(os.path.join(vault, target + ".md"))
+    if os.path.isabs(target) or not dest.startswith(os.path.normpath(vault) + os.sep):
+        return "refused: %s -> %s is outside the vault" % (rel, target)
+    old, new = os.path.basename(src)[:-3], os.path.basename(dest)[:-3]
+    note = ""
+    if new != old:
+        linked = inbound_links(vault, old)
+        if linked:
+            dest = os.path.join(os.path.dirname(dest), old + ".md")
+            note = " (kept the name: linked from %s)" % ", ".join(linked[:3])
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.exists(dest):
+        if open(dest, encoding="utf-8", errors="replace").read().strip():
+            dest = unique_dest(os.path.dirname(dest), os.path.basename(dest))
+        else:
+            os.remove(dest)                          # an empty stub, e.g. made by clicking the link
+    shutil.move(src, dest)
+    return "moved %s -> %s%s" % (rel, os.path.relpath(dest, vault), note)
+
+
 def apply_one(vault, action, rel, target_name, first_seen=None):
     src = os.path.join(vault, rel)
     if not os.path.isfile(src):
         return "missing: %s" % rel
+    if action == "move":
+        return apply_move(vault, rel, target_name)
     arch_dir = os.path.join(vault, ARCHIVE_REL)
     if action == "archive":
         shutil.move(src, unique_dest(arch_dir, os.path.basename(src)))
@@ -229,9 +377,10 @@ def apply_ticked(vault, review_rel=REVIEW_REL, first_seen=None):
     done = []
     out = []
     for line in text.split("\n"):
-        m = re.match(r"^- \[[xX]\] \*\*(append|archive)\*\* \[\[([^\]]+)\]\](?: → \[\[Resources/People/([^\]]+)\]\])?.*<!--stray\|(?:append|archive)\|(.*?)-->", line)
+        m = re.match(r"^- \[[xX]\] \*\*(append|archive|move)\*\* \[\[([^\]]+)\]\](?: → (?:\[\[Resources/People/([^\]]+)\]\]|`([^`]+)`))?.*<!--stray\|(?:append|archive|move)\|(.*?)-->", line)
         if m:
-            action, _name, target, rel = m.groups()
+            action, _name, person, folder, rel = m.groups()
+            target = folder if action == "move" else person
             res = apply_one(vault, action, rel, target, first_seen)
             done.append(res)
             line = line.replace("- [x]", "- [x] (done)", 1).replace("- [X]", "- [x] (done)", 1)
@@ -267,14 +416,13 @@ def main():
         applied = apply_ticked(a.vault, first_seen=fs) if os.path.exists(rp) else []
         for r in applied:
             print(r)
-        props, other = scan(a.vault, a.min_age_hours, first_seen=fs)
+        props, other, secret = scan(a.vault, a.min_age_hours, first_seen=fs)
         old = open(rp, encoding="utf-8").read() if os.path.exists(rp) else ""
-        new = merge_review(old, render_review(props, other))
+        new = merge_review(old, render_review(props, other, secret))
         changed = new != old
         if changed and not a.dry_run:
             os.makedirs(os.path.dirname(rp), exist_ok=True)
             open(rp, "w", encoding="utf-8").write(new)
-        live = {p["rel"] for p in props} | {p["rel"] for p in other}
         for k in [k for k in fs if not os.path.exists(os.path.join(a.vault, k))]:
             del fs[k]
         if state_path and not a.dry_run:
@@ -287,8 +435,8 @@ def main():
         for r in apply_ticked(a.vault, first_seen=fs):
             print(r)
     if a.scan:
-        props, other = scan(a.vault, a.min_age_hours, first_seen=fs)
-        text = render_review(props, other)
+        props, other, secret = scan(a.vault, a.min_age_hours, first_seen=fs)
+        text = render_review(props, other, secret)
         if a.dry_run:
             print(text)
         else:
