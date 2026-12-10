@@ -8,8 +8,8 @@ class T(unittest.TestCase):
     def setUp(self):
         self.v = tempfile.mkdtemp()
         os.makedirs(os.path.join(self.v, "Resources/People"))
-        self.person("Concordia AI 安远AI")
-        self.person("Claire Melamed")
+        self.person("Northwind AI 北风AI")
+        self.person("Sam Okafor")
 
     def tearDown(self):
         shutil.rmtree(self.v)
@@ -30,59 +30,59 @@ class T(unittest.TestCase):
         return by, {p["file"][:-3] for p in other}, {p["file"][:-3] for p in secret}
 
     def test_former_misfiles_are_not_people(self):
-        for t in ("Thanksgiving Dinner 2026", "German DPR", "Canadians"):
+        for t in ("Birthday Dinner 2025", "Ruritania DPR", "Freedonians"):
             self.note(t + ".md")
         by, _, _ = self.scan()
-        self.assertEqual(by["Thanksgiving Dinner 2026"]["action"], "move")
-        self.assertEqual(by["Thanksgiving Dinner 2026"]["target"], "Personal/Thanksgiving Dinner 2026")
-        for t in ("German DPR", "Canadians"):
+        self.assertEqual(by["Birthday Dinner 2025"]["action"], "move")
+        self.assertEqual(by["Birthday Dinner 2025"]["target"], "Personal/Birthday Dinner 2025")
+        for t in ("Ruritania DPR", "Freedonians"):
             self.assertEqual(by[t]["action"], "move")
             self.assertRegex(by[t]["target"], r"^Resources/Meeting Notes/\d{4}-\d{2}-\d{2} %s$" % t)
 
     def test_people_still_proposed(self):
-        for t in ("Pallavi Sharma", "Concordia", "Claire Melamed", "Uma Kalkar 1"):
+        for t in ("Alex Rivera", "Northwind", "Sam Okafor", "Robin Hale 1"):
             self.note(t + ".md")
         by, _, _ = self.scan()
-        self.assertEqual(by["Pallavi Sharma"]["action"], "append")
-        self.assertEqual(by["Concordia"]["target"], "Concordia AI 安远AI")
-        self.assertEqual(by["Claire Melamed"]["note"], "existing person note")
-        self.assertEqual(by["Uma Kalkar 1"]["target"], "Uma Kalkar")      # duplicate suffix still stripped
+        self.assertEqual(by["Alex Rivera"]["action"], "append")
+        self.assertEqual(by["Northwind"]["target"], "Northwind AI 北风AI")
+        self.assertEqual(by["Sam Okafor"]["note"], "existing person note")
+        self.assertEqual(by["Robin Hale 1"]["target"], "Robin Hale")      # duplicate suffix still stripped
 
     def test_routes_for_real_loose_notes(self):
         want = {
-            "Task Dashboard": "Projects/Tasks", "Marvin Keyboard": "Projects/Second Brain",
-            "UNU Pillar Talking Points": "Projects/UNU/Pillar", "Pillar video notes": "Projects/UNU/Pillar",
-            "Speaking notes - Three rooms, one problem - agentic trust and UN governance": "Projects/UNU/Talks",
-            "Backup notes for Q&A agentic trust and UN governance": "Projects/UNU/Talks",
-            "Lines on AI and Digital Governance": "Projects/UNU/Talks",
-            "Concept notes": "Projects/Project Ideas", "AI Governance Platform": "Projects/Project Ideas",
-            "Additional refs": "Projects/Writing", "Lights to get": "Personal", "Domestic Admin": "Personal",
+            "Task Dashboard": "Projects/Tasks", "Editor Keyboard": "Projects/Second Brain",
+            "Research Pillar Talking Points": "Projects/UNU/Pillar", "Pillar video notes": "Projects/UNU/Pillar",
+            "Speaking notes - panel on data trusts": "Projects/UNU/Talks",
+            "Backup notes for Q&A on data trusts": "Projects/UNU/Talks",
+            "Lines on open standards": "Projects/UNU/Talks",
+            "Concept notes": "Projects/Project Ideas", "AI Tools Platform": "Projects/Project Ideas",
+            "Additional refs": "Projects/Writing", "Lamps to get": "Personal", "Household admin": "Personal",
         }
         for t in want:
             self.note(t + ".md")
-        self.note("UNU Team meeting.md")
-        self.note("Post UNGA Reflection.md")
+        self.note("Orbit team meeting.md")
+        self.note("Winter Reflection.md")
         by, other, _ = self.scan()
         for t, folder in want.items():
             self.assertEqual(by[t]["target"], "%s/%s" % (folder, t), t)
-        self.assertRegex(by["UNU Team meeting"]["target"], r"^Resources/Meeting Notes/\d{4}-\d{2}-\d{2} UNU Team meeting$")
-        self.assertIn("Post UNGA Reflection", other)                    # no rule: left for a person to file
+        self.assertRegex(by["Orbit team meeting"]["target"], r"^Resources/Meeting Notes/\d{4}-\d{2}-\d{2} Orbit team meeting$")
+        self.assertIn("Winter Reflection", other)                    # no rule: left for a person to file
 
     def test_sensitive_never_proposed(self):
-        self.note("US Visa Service.md", "- maiden name: X\n")
-        self.note("Emrys G4.md", "A1234567\nExpiry Date: 01.01.2030\n")
+        self.note("Visa appointment.md", "- maiden name: X\n")
+        self.note("Card details.md", "X0000000\nExpiry Date: 01.01.2030\n")
         self.note("Inbox/Long talk.md", "talking about visa policy " * 100)   # long note: body not checked
         by, other, secret = self.scan()
-        self.assertEqual(secret, {"US Visa Service", "Emrys G4"})
-        self.assertNotIn("US Visa Service", by)
+        self.assertEqual(secret, {"Visa appointment", "Card details"})
+        self.assertNotIn("Visa appointment", by)
         text = sn.render_review(*sn.scan(self.v))
         self.assertIn("## Move to your password manager", text)
-        self.assertNotIn("A1234567", text)
+        self.assertNotIn("X0000000", text)
 
     def test_apply_move_rename_and_link_guard(self):
-        self.note("Canadians.md", "Global Affairs\n")
-        self.note("German DPR.md", "Florian\n")
-        self.note("Daily/2026-11-20.md", "met the [[German DPR|Germans]]\n")
+        self.note("Freedonians.md", "Foreign ministry\n")
+        self.note("Ruritania DPR.md", "Delegation\n")
+        self.note("Daily/2026-11-20.md", "met the [[Ruritania DPR|them]]\n")
         props, other, secret = sn.scan(self.v)
         rp = os.path.join(self.v, sn.REVIEW_REL)
         os.makedirs(os.path.dirname(rp))
@@ -91,23 +91,23 @@ class T(unittest.TestCase):
         self.assertEqual(len(done), 2)
         md = os.path.join(self.v, "Resources/Meeting Notes")
         names = sorted(os.listdir(md))
-        self.assertTrue(names[0].endswith(" Canadians.md"))           # renamed with its date
-        self.assertEqual(names[1], "German DPR.md")                    # linked, so name kept
+        self.assertTrue(names[0].endswith(" Freedonians.md"))           # renamed with its date
+        self.assertEqual(names[1], "Ruritania DPR.md")                    # linked, so name kept
         self.assertIn("kept the name", " ".join(done))
-        self.assertFalse(os.path.exists(os.path.join(self.v, "Canadians.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.v, "Freedonians.md")))
         self.assertEqual(sn.apply_ticked(self.v), [])                  # second run does nothing
 
     def test_edited_target_and_empty_stub(self):
-        self.note("Additional refs.md", "Sen 1999\n")
-        self.note("Projects/Writing/UNDP/Refs.md", "")                 # stub made by clicking a link
+        self.note("Additional refs.md", "Doe 2020\n")
+        self.note("Projects/Writing/Report/Refs.md", "")                 # stub made by clicking a link
         props, other, secret = sn.scan(self.v)
         rp = os.path.join(self.v, sn.REVIEW_REL)
         os.makedirs(os.path.dirname(rp))
         text = sn.render_review(props, other, secret)
-        text = text.replace("`Projects/Writing/Additional refs`", "`Projects/Writing/UNDP/Refs`").replace("- [ ]", "- [x]")
+        text = text.replace("`Projects/Writing/Additional refs`", "`Projects/Writing/Report/Refs`").replace("- [ ]", "- [x]")
         open(rp, "w").write(text)
         sn.apply_ticked(self.v)
-        self.assertEqual(open(os.path.join(self.v, "Projects/Writing/UNDP/Refs.md")).read(), "Sen 1999\n")
+        self.assertEqual(open(os.path.join(self.v, "Projects/Writing/Report/Refs.md")).read(), "Doe 2020\n")
 
     def test_target_outside_vault_refused(self):
         self.note("Concept notes.md")
@@ -119,31 +119,31 @@ class T(unittest.TestCase):
             self.note(os.path.join("Projects", f, "x.md"))
 
     def test_project_name_match(self):
-        self.projects("Assignments/MSC", "UNU", "ITU", "ARP/ARP 2026-7", "AI", "Writing/Previous versions",
-                      "Digital Governance Lab", "Assignments/DCI", "Old/DCI")
-        for t in ("MSC DPI Summary", "Digital Governance Lab budget", "UNU Team meeting", "AI Governance Platform",
-                  "Situation report", "Sharp thoughts", "DCI follow-up", "AI and society", "Intro"):
+        self.projects("Assignments/KPX", "Orbit", "TUA", "HAR/HAR 2026", "AI", "Writing/Previous versions",
+                      "Open Data Lab", "Assignments/QRS", "Old/QRS")
+        for t in ("KPX Summary", "Open Data Lab budget", "Orbit team meeting", "AI Tools Platform",
+                  "Situation report", "Sharp thoughts", "QRS follow-up", "AI and society", "Intro"):
             self.note(t + ".md")
         by, other, _ = self.scan()
-        self.assertEqual(by["MSC DPI Summary"]["target"], "Projects/Assignments/MSC/MSC DPI Summary")
-        self.assertEqual(by["MSC DPI Summary"]["note"], "title names project folder MSC")
-        self.assertEqual(by["Digital Governance Lab budget"]["target"], "Projects/Digital Governance Lab/Digital Governance Lab budget")
-        self.assertRegex(by["UNU Team meeting"]["target"], r"^Resources/Meeting Notes/")   # ROUTES rule wins over project
-        self.assertEqual(by["AI Governance Platform"]["target"], "Projects/Project Ideas/AI Governance Platform")
-        # 'Situation' is not ITU, 'Sharp' is not ARP, DCI is two folders, AI is generic, Intro matches nothing
-        self.assertTrue({"Situation report", "Sharp thoughts", "DCI follow-up", "AI and society", "Intro"} <= other)
+        self.assertEqual(by["KPX Summary"]["target"], "Projects/Assignments/KPX/KPX Summary")
+        self.assertEqual(by["KPX Summary"]["note"], "title names project folder KPX")
+        self.assertEqual(by["Open Data Lab budget"]["target"], "Projects/Open Data Lab/Open Data Lab budget")
+        self.assertRegex(by["Orbit team meeting"]["target"], r"^Resources/Meeting Notes/")   # ROUTES rule wins over project
+        self.assertEqual(by["AI Tools Platform"]["target"], "Projects/Project Ideas/AI Tools Platform")
+        # 'Situation' is not TUA, 'Sharp' is not HAR, QRS is two folders, AI is generic, Intro matches nothing
+        self.assertTrue({"Situation report", "Sharp thoughts", "QRS follow-up", "AI and society", "Intro"} <= other)
 
     def test_project_ignored_for_sensitive(self):
-        self.projects("UNU")
-        self.note("UNU password.md", "x\n")
+        self.projects("Orbit")
+        self.note("Orbit password.md", "x\n")
         _, _, secret = self.scan()
-        self.assertEqual(secret, {"UNU password"})
+        self.assertEqual(secret, {"Orbit password"})
 
     def test_merge_keeps_edited_move_line(self):
         self.note("Concept notes.md")
         new = sn.render_review(*sn.scan(self.v))
-        old = new.replace("`Projects/Project Ideas/Concept notes`", "`Projects/UNU/Concept notes`")
-        self.assertIn("`Projects/UNU/Concept notes`", sn.merge_review(old, new))
+        old = new.replace("`Projects/Project Ideas/Concept notes`", "`Projects/Orbit/Concept notes`")
+        self.assertIn("`Projects/Orbit/Concept notes`", sn.merge_review(old, new))
 
 
 if __name__ == "__main__":

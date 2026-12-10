@@ -13,7 +13,7 @@ tick-box line each. Nothing is changed until a line is ticked; then --apply-tick
            before ticking). Meeting-type notes get the `YYYY-MM-DD Title` name of Resources/Meeting Notes. A note is never
            renamed if another note links to it by its old name: it is moved under its old name and the output says so.
 
-If no rule matches, a title word that names an existing folder under Projects/ (MSC, UNU, ITU, ...) proposes that
+If no rule matches, a title word that names an existing folder under Projects/ (an acronym or project name) proposes that
 folder (v2.1). Generic folder names (GENERIC_PROJECT_DIRS) never match, and a name shared by two folders is skipped.
 
 Notes that look like credentials or ID details (SENSITIVE_RE) are never proposed for a move: they are listed in their own
@@ -83,7 +83,7 @@ def base_title(filename):
     """'Uma Kalkar 1.md' -> 'Uma Kalkar'; conflict suffix removed."""
     t = filename[:-3] if filename.endswith(".md") else filename
     t = re.sub(r"\.sync-conflict-[0-9A-Z-]+$", "", t)
-    return re.sub(r"\s+\d{1,2}$", "", t).strip()   # 'Name 2' duplicates only; a year ('Dinner 2026') is kept
+    return re.sub(r"\s+\d{1,2}$", "", t).strip()   # 'Name 2' duplicates only; a year ('Supper 2025') is kept
 
 
 def person_like(title, size):
@@ -93,9 +93,9 @@ def person_like(title, size):
     for t in toks:
         if not re.fullmatch(r"[A-ZÀ-Ý][A-Za-zÀ-ÿ'’\-]+", t) or t.lower() in NONNAME:
             return False
-        if len(t) >= 2 and t.isupper():           # DPR, UAE, ODET: an organisation, not a person
+        if len(t) >= 2 and t.isupper():           # ABC, XYZ: an organisation, not a person
             return False
-    if len(toks) == 1 and re.search(r"(ians|eans)$", toks[0]):   # 'Canadians': a group
+    if len(toks) == 1 and re.search(r"(ians|eans)$", toks[0]):   # 'Freedonians': a group
         return False
     return True
 
@@ -121,8 +121,8 @@ def project_index(vault):
 
 
 def project_match(title, pidx):
-    """Folder whose name appears in the title as whole words -> (folder, name), else None. All-caps names (MSC, ITU)
-    match case-sensitively so 'Situation' never hits ITU; the longest matching name wins; a name that is not unique,
+    """Folder whose name appears in the title as whole words -> (folder, name), else None. All-caps names (TUA)
+    match case-sensitively so 'Situation' never hits TUA; the longest matching name wins; a name that is not unique,
     or a tie between different names, gives no match."""
     hits = []
     for name, folders in pidx.items():
