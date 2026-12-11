@@ -20,7 +20,9 @@ folder (v2.1). Generic folder names (GENERIC_PROJECT_DIRS) never match, and a na
 Notes still without a proposal then get two more chances (v3):
   same day   loose notes created on the same day are shown together with that day's calendar events (the block
              calendar-people writes into Daily/YYYY-MM-DD.md). If the day has exactly one event, each unplaced note of
-             the group is proposed for `Resources/Meeting Notes/<day> <event>/`.
+             the group whose own title or text shares a word with that event's title is proposed for
+             `Resources/Meeting Notes/<day> <event>/`. (A day's only calendar entry is often not the event the notes
+             came from, so the shared word is required.)
   similar    stray_suggest.py (run first, in the indexer image) writes DATA/suggestions.json: for each unplaced note,
              the folder where its most similar filed notes live. Read here; a suggestion is dropped if the note has
              changed since, or the file is more than SUGGESTIONS_MAX_AGE_DAYS old.
@@ -263,10 +265,30 @@ def calendar_events(vault, day):
     for line in (m.group(1).splitlines() if m else []):
         line = line.strip()
         if line.startswith("- "):
-            t = re.sub(r"^\d{1,2}:\d{2}\s+", "", line[2:]).strip()
+            t = re.sub(r"^\d{1,2}:\d{2}\s+", "", line[2:])
+            t = re.sub(r"\s+[—–-]+\s+\[\[.*$", "", t).strip()      # calendar-people's " — [[person]]" suffix
             if t:
                 out.append(t)
     return out
+
+
+EVENT_STOPWORDS = {"the", "and", "with", "for", "from", "meeting", "call", "sync", "catch", "chat", "lunch", "coffee", "dinner",
+                   "breakfast", "invitation", "accepted", "updated", "fwd", "re", "fw", "online", "zoom", "teams", "via"}
+
+
+def event_words(event):
+    """Words of an event title that can tie a note to it: 3+ characters, not filler, not the owner's own names
+    (SELF_NAMES, as for calendar-people)."""
+    own = {w.lower() for w in re.findall(r"\w+", os.environ.get("SELF_NAMES", ""))}
+    return {w for w in re.findall(r"\w+", event.lower()) if len(w) >= 3 and w not in EVENT_STOPWORDS and w not in own}
+
+
+def mentions(vault, p, words):
+    try:
+        text = open(os.path.join(vault, p["rel"]), encoding="utf-8", errors="replace").read()
+    except OSError:
+        text = ""
+    return bool(words & set(re.findall(r"\w+", (p["file"][:-3] + " " + strip_fm(text)).lower())))
 
 
 def event_folder_name(day, event):
@@ -279,8 +301,8 @@ def event_folder_name(day, event):
 
 def same_day(vault, props, other):
     """Group loose notes (not archive candidates) by created date. An unplaced note sharing its day with another loose
-    note is proposed for that day's single calendar event, if there is exactly one; otherwise it gets a `hint` naming
-    the other notes and the day's events. Moves proposed notes from `other` to `props`."""
+    note is proposed for that day's calendar event if the day has exactly one and the note mentions it; otherwise it
+    gets a `hint` naming the other notes and the day's events. Moves proposed notes from `other` to `props`."""
     days = collections.defaultdict(list)
     for p in [p for p in props if p["action"] != "archive"] + other:
         days[p["date"]].append(p)
@@ -292,7 +314,7 @@ def same_day(vault, props, other):
             continue
         events = calendar_events(vault, p["date"])
         mates = ", ".join("[[%s]]" % q["file"][:-3] for q in group if q is not p)
-        if len(events) == 1:
+        if len(events) == 1 and mentions(vault, p, event_words(events[0])):
             p.update(action="move", target="Resources/Meeting Notes/%s/%s" % (event_folder_name(p["date"], events[0]), p["file"][:-3]),
                      note="created the same day as %s; calendar that day: %s" % (mates, events[0]))
             props.append(p)

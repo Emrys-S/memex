@@ -156,8 +156,9 @@ class T(unittest.TestCase):
 
     def test_same_day_single_event_proposes_event_folder(self):
         self.daily("2026-10-09", ["RE: Open data roundtable"])
-        self.dated("Notes from the room.md", "2026-10-09")
-        self.dated("key takeaways.md", "2026-10-09")
+        self.dated("Notes from the room.md", "2026-10-09", "the open data panel said...\n")
+        self.dated("key takeaways.md", "2026-10-09", "1. Roundtable agreed on standards\n")
+        self.dated("unrelated jottings.md", "2026-10-09", "buy stamps\n")   # does not mention the event
         self.dated("Concept notes.md", "2026-10-09")                 # routed by a rule: keeps its rule
         self.dated("stray thought.md", "2026-10-10")
         by, other = self.placed()
@@ -166,6 +167,20 @@ class T(unittest.TestCase):
             self.assertIn("calendar that day: RE: Open data roundtable", by[t]["note"])
         self.assertEqual(by["Concept notes"]["target"], "Projects/Project Ideas/Concept notes")
         self.assertIn("stray thought", other)
+        self.assertIn("calendar: RE: Open data roundtable", other["unrelated jottings"]["hint"])
+
+    def test_single_event_not_mentioned_only_hints(self):
+        # calendar-people appends the person's link; the notes are about something else that day
+        self.daily("2026-10-09", ["Sam - Owner — [[Resources/People/Sam Okafor|Sam Okafor]]"])
+        self.dated("Panel one.md", "2026-10-09", "standards and procurement\n")
+        self.dated("recap jottings.md", "2026-10-09", "procurement is where policy becomes practice\n")
+        os.environ["SELF_NAMES"] = "Owner"
+        try:
+            by, other = self.placed()
+        finally:
+            del os.environ["SELF_NAMES"]
+        self.assertEqual(by, {})
+        self.assertEqual(other["Panel one"]["hint"], "same day as [[recap jottings]]; calendar: Sam - Owner")
 
     def test_same_day_without_single_event_only_hints(self):
         self.daily("2026-10-09", ["Workshop", "Dinner with team"])
