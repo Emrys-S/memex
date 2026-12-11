@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""stray_notes.py -- find loose notes in the vault root / Inbox and propose where they belong (v1 2026-11-11, v2 2026-12-10: folder routes and project names).
+"""stray_notes.py -- find loose notes in the vault root / Inbox and propose where they belong (v1 2026-11-11, v2 2026-12-10: folder routes and project names,
+v3 2026-12-11: same-day groups and similar-notes suggestions).
 
 Why: when Emrys opens Obsidian in a hurry he starts a fresh note (a person's name, Untitled) instead of finding the
 persistent note. This scans the vault root and Inbox for such notes and writes proposals to Review/Stray notes.md, one
@@ -16,6 +17,14 @@ tick-box line each. Nothing is changed until a line is ticked; then --apply-tick
 If no rule matches, a title word that names an existing folder under Projects/ (an acronym or project name) proposes that
 folder (v2.1). Generic folder names (GENERIC_PROJECT_DIRS) never match, and a name shared by two folders is skipped.
 
+Notes still without a proposal then get two more chances (v3):
+  same day   loose notes created on the same day are shown together with that day's calendar events (the block
+             calendar-people writes into Daily/YYYY-MM-DD.md). If the day has exactly one event, each unplaced note of
+             the group is proposed for `Resources/Meeting Notes/<day> <event>/`.
+  similar    stray_suggest.py (run first, in the indexer image) writes DATA/suggestions.json: for each unplaced note,
+             the folder where its most similar filed notes live. Read here; a suggestion is dropped if the note has
+             changed since, or the file is more than SUGGESTIONS_MAX_AGE_DAYS old.
+
 Notes that look like credentials or ID details (SENSITIVE_RE) are never proposed for a move: they are listed in their own
 section so they can go to the password manager and be deleted by hand.
 
@@ -24,6 +33,7 @@ Usage (stdlib only, Python 3.8+):
   python3 stray_notes.py --vault "/Users/emrys/Obsidian Vault" --apply-ticked
 """
 import argparse
+import collections
 import datetime
 import os
 import re
@@ -237,6 +247,104 @@ def scan(vault, min_age_hours=6, now=None, first_seen=None):
     return out, other, secret
 
 
+DAILY_DIR = "Daily"
+SUGGESTIONS_FILE = "suggestions.json"
+SUGGESTIONS_MAX_AGE_DAYS = 7
+
+
+def calendar_events(vault, day):
+    """Event titles (times dropped) from the block calendar-people writes into Daily/<day>.md."""
+    try:
+        text = open(os.path.join(vault, DAILY_DIR, day + ".md"), encoding="utf-8", errors="replace").read()
+    except OSError:
+        return []
+    m = re.search(r"<!--cal-start-->(.*?)<!--cal-end-->", text, re.S)
+    out = []
+    for line in (m.group(1).splitlines() if m else []):
+        line = line.strip()
+        if line.startswith("- "):
+            t = re.sub(r"^\d{1,2}:\d{2}\s+", "", line[2:]).strip()
+            if t:
+                out.append(t)
+    return out
+
+
+def event_folder_name(day, event):
+    """'RE: Data / AI roundtable?' -> '2026-10-09 Data AI roundtable', safe as a folder name."""
+    e = re.sub(r"^(?:(?:re|fw|fwd)\s*:\s*)+", "", event, flags=re.I)
+    e = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", e)
+    e = re.sub(r"\s+", " ", e).strip()[:80].strip()
+    return "%s %s" % (day, e) if e else day
+
+
+def same_day(vault, props, other):
+    """Group loose notes (not archive candidates) by created date. An unplaced note sharing its day with another loose
+    note is proposed for that day's single calendar event, if there is exactly one; otherwise it gets a `hint` naming
+    the other notes and the day's events. Moves proposed notes from `other` to `props`."""
+    days = collections.defaultdict(list)
+    for p in [p for p in props if p["action"] != "archive"] + other:
+        days[p["date"]].append(p)
+    keep = []
+    for p in other:
+        group = days[p["date"]]
+        if len(group) < 2:
+            keep.append(p)
+            continue
+        events = calendar_events(vault, p["date"])
+        mates = ", ".join("[[%s]]" % q["file"][:-3] for q in group if q is not p)
+        if len(events) == 1:
+            p.update(action="move", target="Resources/Meeting Notes/%s/%s" % (event_folder_name(p["date"], events[0]), p["file"][:-3]),
+                     note="created the same day as %s; calendar that day: %s" % (mates, events[0]))
+            props.append(p)
+        else:
+            p["hint"] = "same day as %s%s" % (mates, "; calendar: " + "; ".join(events) if events else "")
+            keep.append(p)
+    other[:] = keep
+
+
+def load_suggestions(data_dir, vault, now=None):
+    """{rel: suggestion} from stray_suggest.py's file, keeping only fresh entries for notes unchanged since."""
+    import json
+    try:
+        d = json.load(open(os.path.join(data_dir, SUGGESTIONS_FILE), encoding="utf-8"))
+        gen = datetime.datetime.fromisoformat(d["generated"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if ((now or datetime.datetime.now()) - gen).days > SUGGESTIONS_MAX_AGE_DAYS:
+        return {}
+    out = {}
+    for rel, sg in (d.get("suggestions") or {}).items():
+        try:
+            if int(os.stat(os.path.join(vault, rel)).st_mtime) == sg.get("mtime") and sg.get("folder"):
+                out[rel] = sg
+        except OSError:
+            pass
+    return out
+
+
+def apply_suggestions(props, other, sugg):
+    """Turn a similar-notes suggestion into a move proposal for each still-unplaced note that has one."""
+    keep = []
+    for p in other:
+        sg = sugg.get(p["rel"])
+        if not sg:
+            keep.append(p)
+            continue
+        nbs = ", ".join("[[%s]]" % (n[:-3] if n.endswith(".md") else n) for n, _ in sg.get("neighbours", [])[:3])
+        p.update(action="move", target="%s/%s" % (sg["folder"], p["file"][:-3]),
+                 note="similar notes are filed here: best match %.2f, %d of %d votes: %s" % (
+                     sg["best"], sg["votes"], sg["voters"], nbs))
+        props.append(p)
+    other[:] = keep
+
+
+def place_unplaced(vault, props, other, data_dir=None):
+    """The v3 passes, in order: same-day groups, then similar-notes suggestions."""
+    same_day(vault, props, other)
+    if data_dir:
+        apply_suggestions(props, other, load_suggestions(data_dir, vault))
+
+
 def render_review(props, other, secret=()):
     lines = ["---", "type: review-queue", "tags:", "  - stray-notes", "---", "", "# Stray notes to file", "",
              "Loose notes in the vault root or Inbox and where I think they belong. Tick a line to act on it; for **append** lines you can "
@@ -265,9 +373,9 @@ def render_review(props, other, secret=()):
         lines.append("")
     if other:
         lines += ["## Other loose notes (no proposal yet)", "",
-                  "No rule in ROUTES matched these, so I have no destination for them. Listed so you can see them; ticking does nothing.", ""]
+                  "No rule, project name, same-day group or similar-notes vote placed these, so I have no destination for them. Listed so you can see them; ticking does nothing.", ""]
         for p in sorted(other, key=lambda p: p["date"], reverse=True):
-            lines.append("- [[%s]] (%s, %d bytes)" % (p["file"][:-3], p["date"], p["size"]))
+            lines.append("- [[%s]] (%s, %d bytes%s)" % (p["file"][:-3], p["date"], p["size"], "; " + p["hint"] if p.get("hint") else ""))
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -397,7 +505,7 @@ def main():
     ap.add_argument("--apply-ticked", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--min-age-hours", type=float, default=6)
-    ap.add_argument("--data", help="directory for state.json (first-seen dates); required for --job")
+    ap.add_argument("--data", help="directory for state.json (first-seen dates) and suggestions.json; required for --job")
     ap.add_argument("--job", action="store_true", help="daily NAS job: apply ticked lines, rescan, refresh the review note")
     a = ap.parse_args()
     rp = os.path.join(a.vault, REVIEW_REL)
@@ -417,6 +525,7 @@ def main():
         for r in applied:
             print(r)
         props, other, secret = scan(a.vault, a.min_age_hours, first_seen=fs)
+        place_unplaced(a.vault, props, other, a.data)
         old = open(rp, encoding="utf-8").read() if os.path.exists(rp) else ""
         new = merge_review(old, render_review(props, other, secret))
         changed = new != old
@@ -436,6 +545,7 @@ def main():
             print(r)
     if a.scan:
         props, other, secret = scan(a.vault, a.min_age_hours, first_seen=fs)
+        place_unplaced(a.vault, props, other, a.data)
         text = render_review(props, other, secret)
         if a.dry_run:
             print(text)
