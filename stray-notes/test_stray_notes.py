@@ -139,6 +139,109 @@ class T(unittest.TestCase):
         _, _, secret = self.scan()
         self.assertEqual(secret, {"Orbit password"})
 
+    def dated(self, rel, day, body="notes\n"):
+        p = self.note(rel, body)
+        t = time.mktime(time.strptime(day + " 12", "%Y-%m-%d %H"))
+        os.utime(p, (t, t))
+        return p
+
+    def daily(self, day, events):
+        block = "\n".join("- 10:00 %s" % e for e in events) or "_Nothing in the calendar._"
+        self.note("Daily/%s.md" % day, "# %s\n\n<!--cal-start-->\n%s\n<!--cal-end-->\n" % (day, block))
+
+    def placed(self, data=None):
+        props, other, secret = sn.scan(self.v)
+        sn.place_unplaced(self.v, props, other, data)
+        return {p["file"][:-3]: p for p in props}, {p["file"][:-3]: p for p in other}
+
+    def test_same_day_single_event_proposes_event_folder(self):
+        self.daily("2026-10-09", ["RE: Open data roundtable"])
+        self.dated("Notes from the room.md", "2026-10-09", "the open data panel said...\n")
+        self.dated("key takeaways.md", "2026-10-09", "1. Roundtable agreed on standards\n")
+        self.dated("unrelated jottings.md", "2026-10-09", "buy stamps\n")   # does not mention the event
+        self.dated("Concept notes.md", "2026-10-09")                 # routed by a rule: keeps its rule
+        self.dated("stray thought.md", "2026-10-10")
+        by, other = self.placed()
+        for t in ("Notes from the room", "key takeaways"):
+            self.assertEqual(by[t]["target"], "Resources/Meeting Notes/2026-10-09 Open data roundtable/%s" % t)
+            self.assertIn("calendar that day: RE: Open data roundtable", by[t]["note"])
+        self.assertEqual(by["Concept notes"]["target"], "Projects/Project Ideas/Concept notes")
+        self.assertIn("stray thought", other)
+        self.assertIn("calendar: RE: Open data roundtable", other["unrelated jottings"]["hint"])
+
+    def test_single_event_not_mentioned_only_hints(self):
+        # calendar-people appends the person's link; the notes are about something else that day
+        self.daily("2026-10-09", ["Sam - Owner — [[Resources/People/Sam Okafor|Sam Okafor]]"])
+        self.dated("Panel one.md", "2026-10-09", "standards and procurement\n")
+        self.dated("recap jottings.md", "2026-10-09", "procurement is where policy becomes practice\n")
+        os.environ["SELF_NAMES"] = "Owner"
+        try:
+            by, other = self.placed()
+        finally:
+            del os.environ["SELF_NAMES"]
+        self.assertEqual(by, {})
+        self.assertEqual(other["Panel one"]["hint"], "same day as [[recap jottings]]; calendar: Sam - Owner")
+
+    def test_same_day_without_single_event_only_hints(self):
+        self.daily("2026-10-09", ["Workshop", "Dinner with team"])
+        self.dated("Notes from the room.md", "2026-10-09")
+        self.dated("key takeaways.md", "2026-10-09")
+        self.dated("Quiet day A.md", "2026-10-11")
+        self.dated("Quiet day B.md", "2026-10-11")                    # no daily note at all
+        by, other = self.placed()
+        self.assertEqual(by, {})
+        self.assertEqual(other["Notes from the room"]["hint"], "same day as [[key takeaways]]; calendar: Workshop; Dinner with team")
+        self.assertEqual(other["Quiet day A"]["hint"], "same day as [[Quiet day B]]")
+        text = sn.render_review(*sn.scan(self.v))                     # render without the pass still works
+        self.assertIn("[[key takeaways]]", text)
+
+    def suggestions(self, data, entries, generated=None):
+        import json
+        os.makedirs(data, exist_ok=True)
+        json.dump({"generated": generated or time.strftime("%Y-%m-%dT%H:%M:%S"), "suggestions": entries},
+                  open(os.path.join(data, sn.SUGGESTIONS_FILE), "w"))
+
+    def entry(self, rel, folder, **kw):
+        e = {"folder": folder, "best": 0.71, "share": 0.8, "votes": 3, "voters": 4,
+             "neighbours": [["Projects/Orbit/Plan.md", 0.71], ["Projects/Orbit/Budget.md", 0.66]],
+             "mtime": int(os.stat(os.path.join(self.v, rel)).st_mtime)}
+        e.update(kw)
+        return e
+
+    def test_similar_notes_suggestion_becomes_move(self):
+        self.note("musings on standards.md")
+        self.note("Changed since.md")
+        data = os.path.join(self.v, ".data")
+        self.suggestions(data, {"musings on standards.md": self.entry("musings on standards.md", "Projects/Orbit"),
+                                "Changed since.md": self.entry("Changed since.md", "Projects/Orbit", mtime=1),
+                                "Gone.md": {"folder": "Projects/Orbit", "mtime": 1}})
+        by, other = self.placed(data)
+        self.assertEqual(by["musings on standards"]["target"], "Projects/Orbit/musings on standards")
+        self.assertEqual(by["musings on standards"]["note"], "similar notes are filed here: best match 0.71, 3 of 4 votes: "
+                                                "[[Projects/Orbit/Plan]], [[Projects/Orbit/Budget]]")
+        self.assertIn("Changed since", other)                         # edited after the vote: suggestion dropped
+        line = [l for l in sn.render_review(list(by.values()), [], []).split("\n") if "musings on standards" in l][0]
+        self.assertTrue(line.startswith("- [ ] **move** [[musings on standards]] → `Projects/Orbit/musings on standards` ("))
+
+    def test_stale_or_broken_suggestions_ignored(self):
+        self.note("musings on standards.md")
+        data = os.path.join(self.v, ".data")
+        self.suggestions(data, {"musings on standards.md": self.entry("musings on standards.md", "Projects/Orbit")}, generated="2026-01-01T00:00:00")
+        self.assertIn("musings on standards", self.placed(data)[1])
+        open(os.path.join(data, sn.SUGGESTIONS_FILE), "w").write("{not json")
+        self.assertIn("musings on standards", self.placed(data)[1])
+
+    def test_ticked_suggestion_moves_note(self):
+        self.note("musings on standards.md", "thoughts\n")
+        data = os.path.join(self.v, ".data")
+        self.suggestions(data, {"musings on standards.md": self.entry("musings on standards.md", "Projects/Orbit")})
+        props, other, secret = sn.scan(self.v)
+        sn.place_unplaced(self.v, props, other, data)
+        rp = os.path.join(self.v, sn.REVIEW_REL)
+        os.makedirs(os.path.dirname(rp))
+        open(rp, "w").write(sn.render_review(props, other, secret).replace("- [ ]", "- [x]"))
+        self.assertEqual(sn.apply_ticked(self.v), ["moved musings on standards.md -> Projects/Orbit/musings on standards.md"])
+
     def test_merge_keeps_edited_move_line(self):
         self.note("Concept notes.md")
         new = sn.render_review(*sn.scan(self.v))
