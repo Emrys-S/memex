@@ -195,6 +195,14 @@ class T(unittest.TestCase):
         text = sn.render_review(*sn.scan(self.v))                     # render without the pass still works
         self.assertIn("[[key takeaways]]", text)
 
+    def test_bulk_same_day_is_ignored(self):
+        self.daily("2026-10-09", ["Open data roundtable"])
+        for i in range(sn.SAME_DAY_MAX + 1):
+            self.dated("open data scrap %d.md" % i, "2026-10-09")
+        by, other = self.placed()
+        self.assertEqual(by, {})
+        self.assertFalse(any(p.get("hint") for p in other.values()))
+
     def suggestions(self, data, entries, generated=None):
         import json
         os.makedirs(data, exist_ok=True)

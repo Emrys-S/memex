@@ -252,6 +252,7 @@ def scan(vault, min_age_hours=6, now=None, first_seen=None):
 DAILY_DIR = "Daily"
 SUGGESTIONS_FILE = "suggestions.json"
 SUGGESTIONS_MAX_AGE_DAYS = 7
+SAME_DAY_MAX = 6      # a bigger same-day group is a bulk import / restore / fresh copy, not one working session
 
 
 def calendar_events(vault, day):
@@ -309,11 +310,11 @@ def same_day(vault, props, other):
     keep = []
     for p in other:
         group = days[p["date"]]
-        if len(group) < 2:
+        if not 2 <= len(group) <= SAME_DAY_MAX:
             keep.append(p)
             continue
         events = calendar_events(vault, p["date"])
-        mates = ", ".join("[[%s]]" % q["file"][:-3] for q in group if q is not p)
+        mates = ", ".join("[[%s]]" % q["file"][:-3] for q in group if q is not p)   # at most SAME_DAY_MAX - 1
         if len(events) == 1 and mentions(vault, p, event_words(events[0])):
             p.update(action="move", target="Resources/Meeting Notes/%s/%s" % (event_folder_name(p["date"], events[0]), p["file"][:-3]),
                      note="created the same day as %s; calendar that day: %s" % (mates, events[0]))
